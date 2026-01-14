@@ -40,7 +40,7 @@
         }
 
         loadSearchDataWhenReady() {
-          if (window.search_data) {
+          if (window.search_meta) {
             this.loadSearchData();
           } else {
             setTimeout(() => {
@@ -49,24 +49,29 @@
           }
         }
 
-        loadSearchData() {
-          const { channels, users, messages } = window.search_data;
+        async loadSearchData() {
+          const { channels, users, chunks } = window.search_meta;
 
-          console.time(`Loading minisearch`);
-          const allMessages = [];
-          const miniSearch = new MiniSearch({
-            idField: "t",
-            fields: ["m"], // fields to index for full-text search
-            storeFields: ["t", "u", "m", "c"], // fields to return with search results
-          });
+          // Load chunks
+          let messages = [];
 
-          for (const channel in messages) {
-            for (const message of messages[channel]) {
-              allMessages.push({ ...message, c: channel });
-            }
+          for (const file of chunks) {
+            const url = `data/search/${file}`;
+            const chunk = await fetch(url).then((r) => r.json());
+            messages = messages.concat(chunk);
           }
 
-          miniSearch.addAll(allMessages);
+          // Build MiniSearch index
+          console.time(`Loading minisearch`);
+
+          const miniSearch = new MiniSearch({
+            idField: "t",
+            fields: ["m"], // fulltext-indexed field
+            storeFields: ["t", "u", "m", "c"], // returned fields
+          });
+
+          miniSearch.addAll(messages);
+
           console.timeEnd(`Loading minisearch`);
 
           this.setState({ ready: true, miniSearch });
@@ -124,12 +129,10 @@
       );
 
       const Message = ({ m, u, t, c }) => {
-        // Let's find the page
-        const { pages } = window.search_data;
-        // Returns the index of the first timestamp that's
-        // smaller than the timestamp we passed in.
+        const { pages } = window.search_meta;
+
         const channelPages = pages[c] ? pages[c] : null;
-        let href;
+        let href = null;
 
         if (channelPages) {
           const index = channelPages.findIndex((pageTs) => pageTs < t);
@@ -137,7 +140,7 @@
           href = `index.html?c=${encodeURIComponent(page)}&ts=${t}`;
         }
 
-        const message = (
+        const content = (
           <li className="Message">
             <p>
               <Channel id={c} /> - <Timestamp timestamp={t} />
@@ -151,20 +154,20 @@
         if (href) {
           return (
             <a href={href} target="_blank">
-              {message}
+              {content}
             </a>
           );
         } else {
-          return message;
+          return content;
         }
       };
 
       const User = ({ id }) => (
-        <strong>@{window.search_data.users[id]}: </strong>
+        <strong>@{window.search_meta.users[id]}: </strong>
       );
 
       const Channel = ({ id }) => (
-        <span className="Channel">#{window.search_data.channels[id]}</span>
+        <span className="Channel">#{window.search_meta.channels[id]}</span>
       );
 
       const Timestamp = ({ timestamp }) => {
@@ -173,7 +176,7 @@
         const date = new Date(jsTs);
 
         return (
-          <span class="timestamp">
+          <span className="timestamp">
             <span className="c-timestamp__label">{date.toLocaleString()}</span>
           </span>
         );
@@ -220,6 +223,7 @@
         document.getElementById("search")
       );
     </script>
+
     <div id="search">
       Loading and indexing messages, please wait. If you have a large number of
       messages, this might take a minute.
@@ -227,6 +231,8 @@
         <!-- Size -->
       </p>
     </div>
+
+    <!-- Load metadata -->
     <script defer src="data/search.js" type="text/javascript"></script>
   </body>
 </html>

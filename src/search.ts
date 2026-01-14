@@ -8,6 +8,7 @@ import {
   SEARCH_PATH,
   SEARCH_TEMPLATE_PATH,
 } from "./config.js";
+
 import { SearchFile, SearchMessage, SearchPageIndex } from "./interfaces";
 import {
   getChannels,
@@ -17,21 +18,7 @@ import {
 } from "./data-load.js";
 
 // Format:
-// channelId: [ timestamp0, timestamp1, timestamp2, ... ]
-//
-// channelId: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ]
-// pages: {
-//   0: [ 10, 9, 8 ]
-//   1: [ 7, 6, 5 ]
-//   2: [ 4, 3, 2 ]
-//   3: [ 1, 0 ]
-// }
-// INDEX_OF_PAGES: {
-//   channelId: [8, 5, 2, 0]
-// }
-//
-// For channelId, a message older than timestamp 0 but younger than timestamp1 is on page 1.
-// In our example above, the message with timestamp 6 is older than 5 but younger than 8.
+// INDEX_OF_PAGES[channelId] = [ ts0, ts1, ts2 ... ]
 const INDEX_OF_PAGES: SearchPageIndex = {};
 
 export function recordPage(channelId?: string, timestamp?: string) {
@@ -61,31 +48,42 @@ export async function createSearch() {
   spinner.succeed(`Search file created`);
 }
 
+/**
+ * NEW IMPLEMENTATION:
+ * Instead of creating one huge search.js with millions of messages,
+ * we create MANY SMALL CHUNKS (search-0001.json, search-0002.json, ...)
+ * plus a small metadata JS file.
+ */
 async function createSearchFile(spinner: Ora) {
   const existingData = await getSearchFile();
   const users = await getUsers();
   const channels = await getChannels();
-  const result: SearchFile = {
+
+  // Metadata object (small!)
+  const result: any = {
     channels: {},
     users: {},
-    messages: {},
     pages: { ...existingData.pages, ...INDEX_OF_PAGES },
+    chunks: [], // holds filenames of chunked search data
   };
 
-  // Users
+  // Load users
   for (const user in users) {
     result.users[user] = users[user].name || users[user].real_name || "Unknown";
   }
 
-  // Channels & Messages
-  for (const [i, channel] of channels.entries()) {
-    if (!channel.id) {
-      console.warn(
-        `Can't create search file for channel ${channel.name}: No id found`,
-        channel
-      );
-      continue;
-    }
+  // Build chunk directory
+  const chunkDir = SEARCH_DATA_PATH.replace(/search\.js$/, "search");
+  await fs.ensureDir(chunkDir);
+
+  // Chunking parameters
+  const CHUNK_SIZE = 20000;
+  let chunk: SearchMessage[] = [];
+  let chunkIndex = 1;
+
+  // Per-channel processing
+  for (const channel of channels) {
+    if (!channel.id) continue;
 
     const name = getChannelName(channel);
 
@@ -93,23 +91,49 @@ async function createSearchFile(spinner: Ora) {
     spinner.render();
 
     const messages = (await getMessages(channel.id, true)).map((message) => {
-      const searchMessage: SearchMessage = {
+      return {
+        c: name,
         m: message.text,
         u: message.user,
         t: message.ts,
       };
-
-      return searchMessage;
     });
 
-    result.messages![channel.id] = messages;
+    // Add messages into chunks
+    for (const msg of messages) {
+      chunk.push(msg);
+
+      if (chunk.length >= CHUNK_SIZE) {
+        const filename = `search-${String(chunkIndex).padStart(4, "0")}.json`;
+        const filePath = `${chunkDir}/${filename}`;
+
+        await fs.writeJson(filePath, chunk);
+        result.chunks.push(filename);
+
+        chunk = [];
+        chunkIndex++;
+      }
+    }
+
     result.channels[channel.id] = name;
   }
 
-  const jsContent = `window.search_data = ${JSON.stringify(result)};`;
+  // Write final chunk
+  if (chunk.length > 0) {
+    const filename = `search-${String(chunkIndex).padStart(4, "0")}.json`;
+    const filePath = `${chunkDir}/${filename}`;
+    await fs.writeJson(filePath, chunk);
+    result.chunks.push(filename);
+  }
+
+  // Write metadata file (very small)
+  const jsContent = `window.search_meta = ${JSON.stringify(result)};`;
   await fs.outputFile(SEARCH_DATA_PATH, jsContent);
 }
 
+/**
+ * Search HTML generator (unchanged, fully compatible)
+ */
 async function createSearchHTML() {
   let template = fs.readFileSync(SEARCH_TEMPLATE_PATH, "utf8");
 
