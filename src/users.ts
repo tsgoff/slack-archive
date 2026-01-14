@@ -83,5 +83,5 @@ export function getName(userId: string | undefined, users: Users) {
   const user = users[userId];
   if (!user) return userId;
 
-  return user.profile?.display_name || user.profile?.real_name || user.name;
+  return user.profile?.real_name || user.profile?.display_name || user.name;
 }
